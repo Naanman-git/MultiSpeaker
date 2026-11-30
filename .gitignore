@@ -1,0 +1,6 @@
+/build/
+/.build/
+/DerivedData/
+/output/
+.DS_Store
+xcuserdata/
