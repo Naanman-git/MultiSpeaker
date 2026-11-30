@@ -15,4 +15,4 @@ On the host Mac, start local playback in MultiSpeaker, then choose **Share over 
 
 The preview schedules playback 200 ms ahead. The actual alignment depends on output latency, device clocks, and Wi-Fi conditions. Test foreground playback on a trusted local network. The session code is a pairing convenience; this preview has not been hardened for untrusted networks.
 
-Mac-to-Mac Wi-Fi playback was confirmed with a second MacBook. iPhone playback still needs a device test.
+Mac-to-Mac Wi-Fi playback was confirmed with a second MacBook. iPhone playback was confirmed on a physical device. During a longer session, the receiver started buffering or fell behind.
