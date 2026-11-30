@@ -25,7 +25,7 @@ enum RouterError: LocalizedError {
             return "Couldn't register this app with Core Audio. Capture was not started because it would feed back into itself."
         case .tap(let s):
             return "Couldn't create the system-audio tap (error \(s)). Needs macOS 14.2+ and permission under System Settings → Privacy & Security → Screen & System Audio Recording."
-        case .aggregate(let s): return "Couldn't combine the two speakers into one output (error \(s))."
+        case .aggregate(let s): return "Couldn't combine the selected speakers into one output (error \(s))."
         case .io(let s): return "Couldn't start audio (error \(s))."
         case .engine: return "Couldn't allocate the audio engine."
         }
@@ -53,7 +53,14 @@ final class DualRouter {
         guard let first = devices.first, (1...8).contains(devices.count),
               devices.allSatisfy({ ds_channels($0, kAudioObjectPropertyScopeOutput) == 2 }) else { throw RouterError.unsupportedLayout }
         do {
-            try build(uids: uids, deviceA: first)
+            let clockIndex = devices.firstIndex {
+                AudioDevices.uint32Property($0, kAudioDevicePropertyTransportType) == kAudioDeviceTransportTypeBuiltIn
+            } ?? devices.firstIndex {
+                guard let transport = AudioDevices.uint32Property($0, kAudioDevicePropertyTransportType) else { return false }
+                return [kAudioDeviceTransportTypeUSB, kAudioDeviceTransportTypePCI,
+                        kAudioDeviceTransportTypeHDMI, kAudioDeviceTransportTypeDisplayPort].contains(transport)
+            } ?? 0
+            try build(uids: uids, deviceA: first, clockIndex: clockIndex)
             for (index, delay) in delays.enumerated() { setDelay(ms: delay, index: index) }
             setVolume(volume)
             let result = AudioDeviceStart(aggregateID, procID)
@@ -65,7 +72,7 @@ final class DualRouter {
         }
     }
 
-    private func build(uids: [String], deviceA: AudioDeviceID) throws {
+    private func build(uids: [String], deviceA: AudioDeviceID, clockIndex: Int) throws {
         // 1. Exclude our own process from the tap, otherwise our output would be captured again (feedback).
         guard let me = processObject(forPID: getpid()) ?? bootstrapProcessObject(using: deviceA) else {
             throw RouterError.noProcessObject
@@ -82,16 +89,16 @@ final class DualRouter {
         tapID = tap
         guard let tapUID = AudioDevices.stringProperty(tap, kAudioTapPropertyUID) else { throw RouterError.tap(-1) }
 
-        // 3. Aggregate device: A (clock master), B (drift-compensated), plus the tap as input.
+        // 3. Aggregate device with drift correction on non-reference speakers and the tap as input.
         var description: [String: Any] = [
             kAudioAggregateDeviceNameKey: "DualSpeaker Output",
             kAudioAggregateDeviceUIDKey: "com.local.dualspeaker." + UUID().uuidString,
-            kAudioAggregateDeviceMainSubDeviceKey: uids[0],
+            kAudioAggregateDeviceMainSubDeviceKey: uids[clockIndex],
             kAudioAggregateDeviceIsPrivateKey: true,
             kAudioAggregateDeviceIsStackedKey: false,
             kAudioAggregateDeviceTapAutoStartKey: true,
             kAudioAggregateDeviceSubDeviceListKey: uids.enumerated().map { index, uid -> [String: Any] in
-                [kAudioSubDeviceUIDKey: uid, kAudioSubDeviceDriftCompensationKey: index != 0]
+                [kAudioSubDeviceUIDKey: uid, kAudioSubDeviceDriftCompensationKey: index != clockIndex]
             },
             kAudioAggregateDeviceTapListKey: [
                 [kAudioSubTapUIDKey: tapUID, kAudioSubTapDriftCompensationKey: true],
@@ -106,7 +113,7 @@ final class DualRouter {
             let input = ds_channels(agg, kAudioObjectPropertyScopeInput)
             let output = ds_channels(agg, kAudioObjectPropertyScopeOutput)
             let ordered = ds_order_matches(agg, uids as CFArray)
-            if input == 2 && output == 2 * uids.count && ordered { break }
+            if input == 2 && Int(output) == 2 * uids.count && ordered { break }
             if stacked { throw RouterError.channelLayout(Int(input), Int(output), ordered) }
             AudioHardwareDestroyAggregateDevice(agg)
             aggregateID = unknown
@@ -126,6 +133,8 @@ final class DualRouter {
     }
 
     func stop() {
+        localDelays.removeAll()
+        wifiLeadMs = 0
         if let p = procID, aggregateID != unknown {
             AudioDeviceStop(aggregateID, p)
             AudioDeviceDestroyIOProcID(aggregateID, p)
@@ -141,14 +150,36 @@ final class DualRouter {
 
     // MARK: Live controls
 
+    private var wifiLeadMs = 0.0
+    private var localDelays: [Int: Double] = [:]
+
     func setDelay(ms: Double, index: Int) {
         guard let engine else { return }
-        ds_set_delay_frames(engine, Int32(index), Int32((ms * sampleRate / 1000).rounded()))
+        localDelays[index] = ms
+        ds_set_delay_frames(engine, Int32(index), Int32(((ms + wifiLeadMs) * sampleRate / 1000).rounded()))
+    }
+
+    private(set) var wifiGain: Float = 1
+
+    func enableWiFiCapture(_ enabled: Bool) -> Bool {
+        guard let engine else { return false }
+        guard !enabled || sampleRate <= 96_000 else { return false }
+        wifiLeadMs = enabled ? Double(WiFiWire.leadNs) / 1_000_000 : 0
+        for (index, delay) in Array(localDelays) { setDelay(ms: delay, index: index) }
+        ds_ring_enable(engine, enabled)
+        return true
+    }
+
+    func popWiFiAudio(into samples: inout [Float], time: inout UInt64) -> Int {
+        guard let engine else { return 0 }
+        let maxFrames = Int32(samples.count / 2)
+        return Int(ds_ring_pop(engine, &samples, maxFrames, &time))
     }
 
     func setVolume(_ v: Float) {
         guard let e = engine else { return }
-        ds_set_gain(e, v * v) // squared for a more natural-feeling slider
+        wifiGain = v * v
+        ds_set_gain(e, wifiGain) // squared for a more natural-feeling slider
     }
 
     // MARK: Calibration hooks

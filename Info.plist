@@ -20,6 +20,13 @@
 	<string>14.2</string>
 	<key>NSAudioCaptureUsageDescription</key>
 	<string>Route system audio to your selected speakers.</string>
+	<key>NSBonjourServices</key>
+	<array>
+		<string>_multispeaker._tcp</string>
+		<string>_multispeaker._udp</string>
+	</array>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>Connect to MultiSpeaker receivers on your local network.</string>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>Measure the delay between speakers during calibration.</string>
 </dict>

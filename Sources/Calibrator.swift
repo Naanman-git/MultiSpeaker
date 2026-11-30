@@ -143,7 +143,7 @@ enum Calibrator {
         }
         for values in relative {
             let spread = values[pairs - 1] - values[0]
-            if spread > 0.004 { throw CalibrationError.inconsistent(spread) }
+            if spread > 0.008 { throw CalibrationError.inconsistent(spread) }
         }
         let latencies = relative.map { $0[pairs / 2] }
         let latest = latencies.max() ?? 0

@@ -35,9 +35,22 @@ struct SpeakerView: View {
                     .disabled(!model.wantsPlayback || model.diagnostics.isEmpty || model.isCalibrating || model.selected.count < 2 || model.volume == 0)
                 Spacer()
             }
+            WiFiHostControls(host: model.wifi, peer: model.wifi.link, model: model)
             Text(model.status).fixedSize(horizontal: false, vertical: true)
             if !model.diagnostics.isEmpty {
-                DisclosureGroup("Diagnostics") { Text(model.diagnostics).font(.caption.monospaced()) }
+                DisclosureGroup("Diagnostics") {
+                    VStack(alignment: .leading) {
+                        Text(model.diagnostics).font(.caption.monospaced())
+                        Button("It slipped", action: model.markSlip)
+                        ScrollView {
+                            Text(model.latencyLog.joined(separator: "\n"))
+                                .font(.caption.monospaced())
+                                .textSelection(.enabled)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                        .frame(maxHeight: 100)
+                    }
+                }
             }
         }
         .padding(24)
@@ -64,5 +77,24 @@ struct SpeakerView: View {
                 .padding(.leading, 22)
             }
         }
+    }
+}
+
+private struct WiFiHostControls: View {
+    @ObservedObject var host: WiFiHost
+    @ObservedObject var peer: WiFiPeer
+    @ObservedObject var model: AppModel
+
+    var body: some View {
+        HStack {
+            if let code = host.code {
+                Button("Stop Wi-Fi sharing", action: model.stopWiFi)
+                Text("Code \(code) · \(peer.status)").textSelection(.enabled)
+            } else {
+                Button("Share over Wi-Fi", action: model.startWiFi)
+                    .disabled(model.diagnostics.isEmpty || model.isCalibrating)
+            }
+        }
+        .font(.callout)
     }
 }

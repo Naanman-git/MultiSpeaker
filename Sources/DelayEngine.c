@@ -1,5 +1,6 @@
 //  DelayEngine.c
 #include "DelayEngine.h"
+#include <mach/mach_time.h>
 #include <math.h>
 #include <stdatomic.h>
 #include <stdlib.h>
@@ -15,6 +16,10 @@
 #define DS_MAX_CH      16
 #define DS_PULSE_LEAD  0.5                        // seconds of silence before the first chirp
 #define DS_PULSE_MAX   4096
+
+#define DS_RING_FRAMES (1 << 16)                  // ~1.36 s of captured audio for the sender
+#define DS_RING_MASK   (DS_RING_FRAMES - 1)
+#define DS_CHUNKS      256
 
 struct DSEngine {
     double sampleRate;
@@ -40,6 +45,16 @@ struct DSEngine {
     atomic_int diagIn, diagOut, diagBufs;
     atomic_ullong diagCalls;
     _Atomic float inputPeak;
+
+    // ---- Wi-Fi hand-off (single producer = IOProc, single consumer = sender thread) ----
+    float *ring;                          // interleaved L,R
+    atomic_ullong ringW, ringR;           // frames written / read
+    uint64_t chunkNs[DS_CHUNKS];
+    uint32_t chunkFrames[DS_CHUNKS];
+    atomic_ullong chunkW, chunkR;
+    atomic_int ringEnabled;
+    atomic_ullong ringDrops;
+    uint32_t tbNumer, tbDenom;
 };
 
 int ds_pulse_template(float *out, int maxFrames, double sr) {
@@ -61,6 +76,7 @@ void ds_destroy(DSEngine *e) {
     free(e->hist[0]);
     free(e->hist[1]);
     free(e->pulse);
+    free(e->ring);
     free(e);
 }
 
@@ -74,8 +90,12 @@ DSEngine *ds_create(double sampleRate, int speakers) {
     e->hist[0] = (float *)calloc(DS_HIST_FRAMES, sizeof(float));
     e->hist[1] = (float *)calloc(DS_HIST_FRAMES, sizeof(float));
     e->pulse   = (float *)calloc(DS_PULSE_MAX, sizeof(float));
-    if (!e->hist[0] || !e->hist[1] || !e->pulse) { ds_destroy(e); return NULL; }
+    e->ring    = (float *)calloc((size_t)DS_RING_FRAMES * 2, sizeof(float));
+    if (!e->hist[0] || !e->hist[1] || !e->pulse || !e->ring) { ds_destroy(e); return NULL; }
     e->pulseLen = ds_pulse_template(e->pulse, DS_PULSE_MAX, sampleRate);
+    mach_timebase_info_data_t tb; mach_timebase_info(&tb);
+    e->tbNumer = tb.numer ? tb.numer : 1;
+    e->tbDenom = tb.denom ? tb.denom : 1;
     atomic_store(&e->targetGain, 1.0f);
     e->curGain = 0.0f;
     return e;
@@ -118,6 +138,62 @@ void ds_get_diagnostics(DSEngine *e, int *inCh, int *outCh, int *outBufs, uint64
     if (calls)   *calls   = (uint64_t)atomic_load(&e->diagCalls);
 }
 
+// ---------------------------------------------------------------- Wi-Fi ring
+void ds_ring_enable(DSEngine *e, bool enabled) {
+    if (e) atomic_store(&e->ringEnabled, enabled ? 1 : 0);
+}
+
+uint64_t ds_ring_drops(DSEngine *e) { return e ? (uint64_t)atomic_load(&e->ringDrops) : 0; }
+
+static uint64_t ds_host_ns(const DSEngine *e, const AudioTimeStamp *t) {
+    uint64_t ticks = (t && (t->mFlags & kAudioTimeStampHostTimeValid)) ? t->mHostTime : mach_absolute_time();
+    return (uint64_t)((__uint128_t)ticks * e->tbNumer / e->tbDenom);
+}
+
+static void ds_ring_push(DSEngine *e, const float *l, const float *r, int sL, int sR, UInt32 frames, uint64_t ns) {
+    uint64_t w  = atomic_load_explicit(&e->ringW, memory_order_relaxed);
+    uint64_t rd = atomic_load_explicit(&e->ringR, memory_order_acquire);
+    uint64_t cw = atomic_load_explicit(&e->chunkW, memory_order_relaxed);
+    uint64_t cr = atomic_load_explicit(&e->chunkR, memory_order_acquire);
+    if (w - rd + frames > DS_RING_FRAMES || cw - cr >= DS_CHUNKS) {
+        atomic_fetch_add_explicit(&e->ringDrops, 1, memory_order_relaxed);
+        return;
+    }
+    for (UInt32 i = 0; i < frames; i++) {
+        size_t idx = (size_t)((w + i) & DS_RING_MASK) * 2;
+        e->ring[idx]     = l[(size_t)i * sL];
+        e->ring[idx + 1] = r[(size_t)i * sR];
+    }
+    e->chunkNs[cw % DS_CHUNKS] = ns;
+    e->chunkFrames[cw % DS_CHUNKS] = frames;
+    atomic_store_explicit(&e->ringW, w + frames, memory_order_release);
+    atomic_store_explicit(&e->chunkW, cw + 1, memory_order_release);
+}
+
+int ds_ring_pop(DSEngine *e, float *out, int maxFrames, uint64_t *hostNs) {
+    if (!e) return 0;
+    uint64_t cr = atomic_load_explicit(&e->chunkR, memory_order_relaxed);
+    uint64_t cw = atomic_load_explicit(&e->chunkW, memory_order_acquire);
+    if (cr == cw) return 0;
+    uint32_t frames = e->chunkFrames[cr % DS_CHUNKS];
+    uint64_t ns = e->chunkNs[cr % DS_CHUNKS];
+    uint64_t rd = atomic_load_explicit(&e->ringR, memory_order_relaxed);
+    if ((int)frames > maxFrames) {                       // caller buffer too small: discard chunk
+        atomic_store_explicit(&e->ringR, rd + frames, memory_order_release);
+        atomic_store_explicit(&e->chunkR, cr + 1, memory_order_release);
+        return 0;
+    }
+    for (uint32_t i = 0; i < frames; i++) {
+        size_t idx = (size_t)((rd + i) & DS_RING_MASK) * 2;
+        out[(size_t)i * 2]     = e->ring[idx];
+        out[(size_t)i * 2 + 1] = e->ring[idx + 1];
+    }
+    if (hostNs) *hostNs = ns;
+    atomic_store_explicit(&e->ringR, rd + frames, memory_order_release);
+    atomic_store_explicit(&e->chunkR, cr + 1, memory_order_release);
+    return (int)frames;
+}
+
 OSStatus ds_silent_ioproc(AudioObjectID d, const AudioTimeStamp *a, const AudioBufferList *b,
                           const AudioTimeStamp *c, AudioBufferList *out, const AudioTimeStamp *f, void *g) {
     (void)d; (void)a; (void)b; (void)c; (void)f; (void)g;
@@ -132,7 +208,7 @@ OSStatus ds_silent_ioproc(AudioObjectID d, const AudioTimeStamp *a, const AudioB
 OSStatus ds_ioproc(AudioObjectID inDevice, const AudioTimeStamp *inNow, const AudioBufferList *inInputData,
                    const AudioTimeStamp *inInputTime, AudioBufferList *outOutputData,
                    const AudioTimeStamp *inOutputTime, void *inClientData) {
-    (void)inDevice; (void)inNow; (void)inInputTime; (void)inOutputTime;
+    (void)inDevice; (void)inNow; (void)inInputTime;
     DSEngine *e = (DSEngine *)inClientData;
     if (!e || !outOutputData) return noErr;
 
@@ -194,6 +270,12 @@ OSStatus ds_ioproc(AudioObjectID inDevice, const AudioTimeStamp *inNow, const Au
     }
 
     if (peak > atomic_load(&e->inputPeak)) atomic_store(&e->inputPeak, peak);
+
+    // ---- Hand the captured audio to the Wi-Fi sender ----
+    if (inL && atomic_load_explicit(&e->ringEnabled, memory_order_relaxed)) {
+        UInt32 n = frames < inFrames ? frames : inFrames;
+        if (n > 0) ds_ring_push(e, inL, inR, sL, sR, n, ds_host_ns(e, inOutputTime));
+    }
 
     // ---- Calibration pulse mode ----
     if (atomic_load(&e->pulseArmed)) {
@@ -298,4 +380,4 @@ OSStatus ds_register_io(AudioDeviceID device, DSEngine *engine, AudioDeviceIOPro
     return AudioDeviceCreateIOProcID(device, engine ? ds_ioproc : ds_silent_ioproc, engine, proc);
 }
 
-float ds_input_peak(DSEngine *e) { return atomic_load(&e->inputPeak); }
+float ds_input_peak(DSEngine *e) { return atomic_exchange(&e->inputPeak, 0.0f); }
