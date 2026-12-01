@@ -156,17 +156,24 @@ struct ReceiverView: View {
     @ObservedObject var player: ReceiverPlayer
     @ObservedObject var peer: WiFiPeer
 
+    private var canJoin: Bool {
+        !player.isReceiving && WiFiPeer.normalizedCode(player.code) != nil
+    }
+
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
-                MultiSpeakerHeader(title: "Receive audio", detail: "Enter the eight-digit code from the host device.")
+                MultiSpeakerHeader(title: "Receive audio", detail: "Enter the pairing key from the host device.")
                 GroupBox {
                     VStack(alignment: .leading, spacing: 12) {
-                        TextField("Eight-digit code", text: $player.code)
+                        TextField("Pairing key", text: $player.code)
+                            .font(.title3.monospacedDigit())
+                            .onSubmit { if canJoin { player.join() } }
                             .textFieldStyle(.roundedBorder)
                             .disabled(player.isReceiving)
                             #if os(iOS)
-                            .keyboardType(.numberPad)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
                             #endif
                         if player.isReceiving {
                             Button("Disconnect", action: player.stop)
@@ -174,7 +181,8 @@ struct ReceiverView: View {
                         } else {
                             Button("Join", action: player.join)
                                 .buttonStyle(.borderedProminent)
-                                .disabled(player.code.utf8.count != 8 || !player.code.utf8.allSatisfy { (48...57).contains($0) })
+                                .controlSize(.large)
+                                .disabled(!canJoin)
                         }
                         Text(player.error.isEmpty ? peer.status : player.error)
                             .foregroundStyle(.secondary)
@@ -388,7 +396,7 @@ private struct PhoneHostControls: View {
                 Button(host.trackName ?? "Choose audio file") { importing = true }
                     .disabled(host.playing || host.captureStatus != nil)
                 if let code = host.code {
-                    LabeledContent("Join code", value: code).monospacedDigit()
+                    Text(code).font(.callout.monospaced()).textSelection(.enabled)
                     Text(peer.status).foregroundStyle(.secondary)
                     Button("End session", action: host.stop)
                 } else {

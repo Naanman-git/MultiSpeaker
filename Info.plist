@@ -24,8 +24,8 @@
 	<string>Route system audio to your selected speakers.</string>
 	<key>NSBonjourServices</key>
 	<array>
-		<string>_multispeaker._tcp</string>
-		<string>_multispeaker._udp</string>
+		<string>_multispeaker-v2._tcp</string>
+		<string>_multispeaker-v2._udp</string>
 	</array>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>Connect to MultiSpeaker receivers on your local network.</string>

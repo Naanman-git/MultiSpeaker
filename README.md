@@ -10,12 +10,12 @@ Run ./build.sh with Apple’s command line tools to build a locally signed app f
 
 Choose **Host** in the Mac app to play through local speakers or share audio. Choose **Receive** to join another Mac. Switching modes ends the current playback session. Both views follow the system appearance.
 
-On the host Mac, start local playback in MultiSpeaker, then choose **Share over Wi-Fi**. On another device on the same trusted network, open MultiSpeaker Receiver and enter the eight-digit code. **Stop Wi-Fi sharing** ends the session and removes the extra local buffering. The receiver uses the host’s master volume. Calibration is unavailable while sharing. In Receive mode, expand **Diagnostics** to see buffer depth, underruns, and resyncs.
+On the host Mac, start local playback in MultiSpeaker, then choose **Share over Wi-Fi**. On another device on the same trusted network, open MultiSpeaker Receiver and enter the 32-character pairing key. **Stop Wi-Fi sharing** ends the session and removes the extra local buffering. The receiver uses the host’s master volume. Calibration is unavailable while sharing. In Receive mode, expand **Diagnostics** to see buffer depth, underruns, and resyncs.
 
 - On another Mac, run `./build.sh`, open `build/MultiSpeaker.app`, and choose **Receive**. The standalone receiver build script is also available.
 - On an iPhone, open `Receiver/MultiSpeakerReceiver.xcodeproj` in Xcode, select your signing team, choose your connected iPhone, and Run. Allow local network access if prompted.
 
-The preview schedules playback 200 ms ahead. The actual alignment depends on output latency, device clocks, and Wi-Fi conditions. Test foreground playback on a trusted local network. The session code is a pairing convenience; this preview has not been hardened for untrusted networks.
+The preview schedules playback 200 ms ahead. The actual alignment depends on output latency, device clocks, and Wi-Fi conditions. Test foreground playback on a trusted local network. Each session uses a fresh 128-bit pairing key. Discovery advertises only a hash, and audio and timing packets are authenticated and encrypted with directional keys. Both devices need this version. Share the pairing key only with people you want to join.
 
 Mac-to-Mac Wi-Fi playback was confirmed with a second MacBook. iPhone playback was confirmed on a physical device. A longer session exposed intermittent buffering or lag.
 
