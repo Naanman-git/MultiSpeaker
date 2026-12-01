@@ -5,9 +5,7 @@ struct SpeakerView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 18) {
-            Text("MultiSpeaker").font(.largeTitle.bold())
-            Text("Select 1–8 stereo outputs, including your MacBook speakers.")
-                .foregroundStyle(.secondary)
+            MultiSpeakerHeader(title: "Host audio", detail: "Play on up to eight stereo outputs and share over Wi-Fi.")
             GroupBox("Audio outputs") {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 14) {
